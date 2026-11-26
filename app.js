@@ -33,7 +33,33 @@ window['__onGCastApiAvailable'] = function(isAvailable) {
 const SVG_PLAY = `<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>`; 
 const SVG_PAUSE = `<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>`;
 
-// Base de datos de la Bóveda del Legado (Limpia, solo con Archive.org)
+// Purificador universal de enlaces (Archive.org y Dropbox)
+function purificarUrl(url) {
+    if (!url) return "";
+    let limpia = url.trim();
+
+    if (limpia.includes('.us.archive.org/') && limpia.includes('/items/')) {
+        const partes = limpia.split('/items/');
+        if (partes.length === 2) {
+            limpia = 'https://archive.org/download/' + partes[1];
+        }
+    }
+
+    if (limpia.includes('dropbox.com')) {
+        try {
+            const u = new URL(limpia);
+            u.hostname = 'dl.dropboxusercontent.com';
+            u.searchParams.delete('dl');
+            u.searchParams.delete('dlraw');
+            u.searchParams.set('raw', '1');
+            limpia = u.toString();
+        } catch (e) {}
+    }
+
+    return limpia;
+}
+
+// Base de datos de la Bóveda del Legado
 window.MIS_ARCHIVOS_BOVEDA = [
     { año: 2025, categoria: "Studio 79", titulo: "Funky Fever", url: "https://archive.org/download/studio-79-18-2025-funky-fever/Studio79%20-%2018_2025%20_Funky%20Fever_.mp3", plataforma: "archive" },
     { año: 2025, categoria: "Studio 79", titulo: "Especial Studio Mix Two", url: "https://archive.org/download/studio-79-13-2025-especial-studio-mix-one/Studio79%20-%2019_2025%20_ESPECIAL%20STUDIO%20MIX%20TWO_.mp3", cover: "https://i.postimg.cc/zVD4mstP/Jazztabueno-(2).png", plataforma: "archive" },
@@ -200,7 +226,7 @@ window.resetVintage = (btnId, cardId) => {
     if(c) c.classList.remove('playing');
 };
 
-// Configuración de Firebase y Componentes
+// Configuración de Firebase
 const firebaseConfig = { 
     apiKey: "AIzaSyBwBq4gLgv4DSfUidzUuC7Irmvj_4pCTtI", 
     authDomain: "familia-yajure-app.firebaseapp.com", 
@@ -222,15 +248,11 @@ try {
 } catch(e) {}
 
 const media = document.getElementById('main-media');
-const isMobileDevice = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-
-if (!isMobileDevice) {
-    media.crossOrigin = "anonymous";
-}
+// Quitamos crossorigin para evitar bloqueos de Dropbox y servidores externos
+media.removeAttribute('crossorigin');
 
 const seekBar = document.getElementById('seek-bar');
 let programas = []; let currentRenderedList = []; let idActual = null; let filtro = 'Todo'; let hashtagFiltro = ''; let isAdmin = false;
-let audioCtx, analyser, source; let isVisualizerRunning = false; const canvas = document.getElementById('visualizador'); const ctx = canvas.getContext('2d');
 
 window.actualizarUI = () => { render(); }; 
 
@@ -256,6 +278,13 @@ media.addEventListener('play', () => {
 media.addEventListener('pause', () => {
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
 });
+
+media.onerror = () => {
+    const pTime = document.getElementById('p-time');
+    if (pTime) pTime.innerText = "⚠️ Error al cargar audio";
+    const pBtn = document.getElementById('p-play-btn');
+    if (pBtn) pBtn.innerHTML = SVG_PLAY;
+};
 
 if(localStorage.getItem('jtp_auth') === 'ok') { isAdmin = true; document.getElementById('btn-salir').style.display = 'block'; }
 window.doLogout = () => { localStorage.removeItem('jtp_auth'); location.reload(); };
@@ -337,42 +366,14 @@ window.responderCom = async (progId, comId) => {
 
 window.borrarComentario = async (progId, comId) => { if(confirm("¿Borrar este comentario permanentemente?")) { try { await db.collection("radio_programas").doc(progId).collection("comentarios").doc(comId).delete(); } catch(e) {} } };
 
+// Visualizador universal compatible con PC y celular sin bloqueos CORS
+let isVisualizerRunning = false;
 let timeCount = 0;
+const canvas = document.getElementById('visualizador'); 
+const ctx = canvas.getContext('2d');
 
 function encenderVisualizador() {
-    if (isMobileDevice) {
-        if (!isVisualizerRunning) pintarBarrasFalsas();
-        return;
-    }
-
-    if (!audioCtx) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)(); analyser = audioCtx.createAnalyser();
-        try { source = audioCtx.createMediaElementSource(media); source.connect(analyser); analyser.connect(audioCtx.destination); } catch(e) {}
-        
-        analyser.fftSize = 512; 
-        analyser.smoothingTimeConstant = 0.85; 
-    }
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    if (!isVisualizerRunning) pintarBarras();
-}
-
-function pintarBarras() {
-    isVisualizerRunning = true; requestAnimationFrame(pintarBarras); if (!analyser) return;
-    const bufferLength = analyser.frequencyBinCount; const dataArray = new Uint8Array(bufferLength); analyser.getByteFrequencyData(dataArray);
-    const dpr = window.devicePixelRatio || 1; const displayWidth = canvas.clientWidth; const displayHeight = canvas.clientHeight;
-    canvas.width = displayWidth * dpr; canvas.height = displayHeight * dpr; ctx.scale(dpr, dpr); ctx.clearRect(0, 0, displayWidth, displayHeight);
-    const barrasActivas = 80; const gap = 4; 
-    const barWidth = (displayWidth / barrasActivas) - gap; let x = gap / 2;
-    
-    const factorEnfoque = 120 / barrasActivas; 
-    const ignorarBajosSordos = 3; 
-
-    for (let i = 0; i < barrasActivas; i++) {
-        const dataIndex = Math.floor(i * factorEnfoque) + ignorarBajosSordos; 
-        let barHeight = (dataArray[dataIndex] / 255) * displayHeight * 1.3; ctx.fillStyle = '#a68a44'; 
-        const finalHeight = Math.max(barHeight, 4); ctx.fillRect(x, displayHeight - finalHeight, barWidth, finalHeight);
-        x += barWidth + gap;
-    }
+    if (!isVisualizerRunning) pintarBarrasFalsas();
 }
 
 function pintarBarrasFalsas() {
@@ -380,10 +381,19 @@ function pintarBarrasFalsas() {
     const estaPausado = media.paused;
     timeCount += 0.08; 
     
-    const dpr = window.devicePixelRatio || 1; const displayWidth = canvas.clientWidth; const displayHeight = canvas.clientHeight;
-    canvas.width = displayWidth * dpr; canvas.height = displayHeight * dpr; ctx.scale(dpr, dpr); ctx.clearRect(0, 0, displayWidth, displayHeight);
+    const dpr = window.devicePixelRatio || 1; 
+    const displayWidth = canvas.clientWidth; 
+    const displayHeight = canvas.clientHeight;
+    canvas.width = displayWidth * dpr; 
+    canvas.height = displayHeight * dpr; 
+    ctx.scale(dpr, dpr); 
+    ctx.clearRect(0, 0, displayWidth, displayHeight);
     
-    const barrasActivas = 40; const gap = 2; const barWidth = (displayWidth / barrasActivas) - gap; let x = gap / 2;
+    const isMobile = displayWidth < 600;
+    const barrasActivas = isMobile ? 40 : 80; 
+    const gap = isMobile ? 2 : 4; 
+    const barWidth = (displayWidth / barrasActivas) - gap; 
+    let x = gap / 2;
     
     for (let i = 0; i < barrasActivas; i++) {
         let barHeight = 3;
@@ -399,27 +409,29 @@ function pintarBarrasFalsas() {
     }
 }
 
+window.playById = (id) => {
+    const p = programas.find(x => x.id === id);
+    if (p) {
+        window.playItem(p.id, p.mp3Url, p.titulo, p.imagenUrl);
+    }
+};
+
 window.playItem = async (id, url, tit, img) => {
     if(idActual === id) { 
         window.doToggle(); 
     } else {
-        let urlLimpia = url ? url.trim() : "";
-        if (urlLimpia.includes('.us.archive.org/') && urlLimpia.includes('/items/')) {
-            const partes = urlLimpia.split('/items/');
-            if (partes.length === 2) {
-                urlLimpia = 'https://archive.org/download/' + partes[1];
-            }
-        }
+        const urlLimpia = purificarUrl(url);
 
-        idActual = id; window.castUrl = urlLimpia; window.castTitle = tit; window.castCover = img; media.src = urlLimpia; 
+        idActual = id; window.castUrl = urlLimpia; window.castTitle = tit; window.castCover = img;
+        media.removeAttribute('crossorigin');
+        media.src = urlLimpia; 
         
         document.getElementById('p-title').innerText = tit;
+        document.getElementById('p-time').innerText = "Cargando audio...";
         document.getElementById('p-vinyl').style.backgroundImage = `url('${img}')`;
         document.getElementById('global-player').style.display = 'block';
 
-        const cardBtn = document.querySelector(`.card.playing .btn-play`);
         const pBtn = document.getElementById('p-play-btn');
-        if(cardBtn) cardBtn.innerHTML = SVG_PAUSE;
         if(pBtn) pBtn.innerHTML = SVG_PAUSE;
 
         try {
@@ -427,12 +439,11 @@ window.playItem = async (id, url, tit, img) => {
             let memoria = localStorage.getItem('jtbp_mem_' + id);
             if(memoria && parseFloat(memoria) > 5) { media.currentTime = parseFloat(memoria); }
             encenderVisualizador();
-            
         } catch (error) {
-            console.log("Error al reproducir o bloqueado por seguridad:", error);
+            console.log("Error al reproducir:", error);
             media.pause();
-            if(cardBtn) cardBtn.innerHTML = SVG_PLAY;
             if(pBtn) pBtn.innerHTML = SVG_PLAY;
+            document.getElementById('p-time').innerText = "⚠️ Presiona Play o revisa el link";
             document.querySelectorAll('.card').forEach(c => c.classList.remove('playing'));
             document.getElementById('global-player').classList.remove('playing');
         }
@@ -464,7 +475,14 @@ window.playItem = async (id, url, tit, img) => {
     render();
 };
 
-window.doToggle = () => { if(media.paused) { media.play(); encenderVisualizador(); } else { media.pause(); } render(); };
+window.doToggle = () => { 
+    if(media.paused) { 
+        media.play().then(() => { encenderVisualizador(); render(); }).catch(e => { console.log(e); render(); }); 
+    } else { 
+        media.pause(); 
+        render();
+    } 
+};
 window.doClose = () => { media.pause(); document.getElementById('global-player').style.display='none'; idActual=null; render(); };
 window.doSpeed = () => { const r = [1.0, 1.25, 1.5, 2.0]; media.playbackRate = r[(r.indexOf(media.playbackRate)+1)%r.length]; document.getElementById('btn-speed').innerText = media.playbackRate+"x"; };
 window.doMute = () => { media.muted = !media.muted; document.getElementById('btn-mute').innerText = media.muted ? "🔇 MUTE" : "🔊 VOL"; };
@@ -505,16 +523,7 @@ document.getElementById('btn-save').onclick = async () => {
         fechaEstrenoMs = new Date(y, m-1, d).getTime();
     }
 
-    let urlParaGuardar = document.getElementById('t-url').value;
-    if (urlParaGuardar) {
-        urlParaGuardar = urlParaGuardar.trim();
-        if (urlParaGuardar.includes('.us.archive.org/') && urlParaGuardar.includes('/items/')) {
-            const partes = urlParaGuardar.split('/items/');
-            if (partes.length === 2) {
-                urlParaGuardar = 'https://archive.org/download/' + partes[1];
-            }
-        }
-    }
+    const urlParaGuardar = purificarUrl(document.getElementById('t-url').value);
 
     const data = { 
         titulo: document.getElementById('t-titulo').value, 
@@ -561,10 +570,6 @@ function render() {
     
     const ahoraMs = new Date().getTime();
 
-    // === ESCUDO ANTI-COMILLAS ===
-    // Esta funcioncita limpia los apostrofes de los titulos para que los botones no se rompan jamás.
-    const tituloSeguro = (str) => (str || "").replace(/'/g, "\\'").replace(/"/g, "&quot;");
-
     const list = programas.filter(p => {
         if (p.fechaEstreno && p.fechaEstreno > ahoraMs && !isAdmin) {
             return false;
@@ -597,7 +602,7 @@ function render() {
         div.innerHTML = `
             <div class="card-cover" style="background-image: url('${p.imagenUrl}')">
                 <div class="card-overlay">
-                    <button class="btn-play" onclick="window.playItem('${p.id}','${p.mp3Url}','${tituloSeguro(p.titulo)}','${p.imagenUrl}')">${isPlaying ? SVG_PAUSE : SVG_PLAY}</button>
+                    <button class="btn-play" onclick="window.playById('${p.id}')">${isPlaying ? SVG_PAUSE : SVG_PLAY}</button>
                 </div>
             </div>
             <div class="info">
